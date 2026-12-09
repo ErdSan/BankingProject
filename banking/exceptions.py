@@ -12,3 +12,6 @@ class AccountClosedError(Exception):
 
 class InsufficientFundsError(Exception):
     """Недостаточно средств на счёте."""
+
+class InvalidAssetTypeError(Exception):
+    """Недопустимый тип актива."""

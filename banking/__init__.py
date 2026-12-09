@@ -4,11 +4,20 @@ from .exceptions import (
     AccountFrozenError,
     AccountClosedError,
     InsufficientFundsError,
+    InvalidAssetTypeError,
 )
-from .accounts import AbstractAccount, BankAccount
+from .accounts import (
+    AbstractAccount,
+    BankAccount,
+    SavingsAccount,
+    PremiumAccount,
+    InvestmentAccount,
+)
 
 __all__ = [
     "AccountStatus", "Currency", "InvalidOperationError",
     "AccountFrozenError", "AccountClosedError", "InsufficientFundsError",
+    "InvalidAssetTypeError",
     "AbstractAccount", "BankAccount",
+    "SavingsAccount", "PremiumAccount", "InvestmentAccount",
 ]
