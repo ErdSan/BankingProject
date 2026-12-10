@@ -1,10 +1,16 @@
-from .enums import AccountStatus, Currency
+from .enums import AccountStatus, Currency, ClientStatus
 from .exceptions import (
     InvalidOperationError,
     AccountFrozenError,
     AccountClosedError,
     InsufficientFundsError,
     InvalidAssetTypeError,
+    ClientNotFoundError,
+    AccountNotFoundError,
+    AuthenticationError,
+    ClientBlockedError,
+    AgeRestrictionError,
+    NightOperationError,
 )
 from .accounts import (
     AbstractAccount,
@@ -13,11 +19,16 @@ from .accounts import (
     PremiumAccount,
     InvestmentAccount,
 )
+from .clients import Client
+from .bank import Bank
 
 __all__ = [
-    "AccountStatus", "Currency", "InvalidOperationError",
-    "AccountFrozenError", "AccountClosedError", "InsufficientFundsError",
-    "InvalidAssetTypeError",
+    "AccountStatus", "Currency", "ClientStatus",
+    "InvalidOperationError", "AccountFrozenError", "AccountClosedError",
+    "InsufficientFundsError", "InvalidAssetTypeError",
+    "ClientNotFoundError", "AccountNotFoundError", "AuthenticationError",
+    "ClientBlockedError", "AgeRestrictionError", "NightOperationError",
     "AbstractAccount", "BankAccount",
     "SavingsAccount", "PremiumAccount", "InvestmentAccount",
+    "Client", "Bank",
 ]

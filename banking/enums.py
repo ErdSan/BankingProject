@@ -15,3 +15,9 @@ class Currency(str, Enum):
     EUR = "EUR"
     KZT = "KZT"
     CNY = "CNY"
+
+
+class ClientStatus(str, Enum):
+    """Статусы клиента банка."""
+    ACTIVE = "active"
+    BLOCKED = "blocked"

@@ -1,14 +1,23 @@
+from datetime import datetime
+
 from banking import (
     BankAccount,
     SavingsAccount,
     PremiumAccount,
     InvestmentAccount,
     Currency,
+    Bank,
+    Client,
     AccountFrozenError,
     AccountClosedError,
+    AccountNotFoundError,
     InvalidOperationError,
     InsufficientFundsError,
     InvalidAssetTypeError,
+    AuthenticationError,
+    ClientBlockedError,
+    AgeRestrictionError,
+    NightOperationError,
 )
 
 
@@ -160,6 +169,139 @@ def demo_day2():
         print("  поля:", ", ".join(info.keys()))
 
 
+def demo_day3():
+    print("\nДЕНЬ 3: Система Bank\n")
+
+    # фиксируем дневное время, чтобы демо не зависело от реальных часов
+    bank = Bank("Учебный банк", now_provider=lambda: datetime(2026, 1, 1, 12, 0))
+
+    print("=== 1. Создание клиентов ===")
+    anna = Client("C001", "Анна Иванова", 28, "anna123",
+                  {"телефон": "+7 900 111-22-33"})
+    boris = Client("C002", "Борис Петров", 35, "boris456",
+                   {"телефон": "+7 900 444-55-66"})
+    gleb = Client("C003", "Глеб Смирнов", 22, "gleb789")
+
+    for client in (anna, boris, gleb):
+        bank.add_client(client)
+        print(client)
+
+    try:
+        bank.add_client(anna)
+    except InvalidOperationError as error:
+        print("Ошибка:", error)
+
+    try:
+        Client("C004", "Юный Клиент", 17, "young123")
+    except AgeRestrictionError as error:
+        print("Ошибка:", error)
+
+    print("\n=== 2. Открытие счетов ===")
+    anna_savings = bank.open_account(
+        "C001", "savings", currency=Currency.RUB,
+        min_balance=1000.0, monthly_rate=0.02,
+    )
+    boris_premium = bank.open_account(
+        "C002", "premium", currency=Currency.RUB,
+        overdraft_limit=3000.0, commission=50.0, withdrawal_limit=20_000.0,
+    )
+    boris_invest = bank.open_account(
+        "C002", "investment", currency=Currency.RUB,
+    )
+    print(anna_savings)
+    print(boris_premium)
+    print(boris_invest)
+
+    print("\n=== 3. Пополнение и снятие через банк ===")
+    bank.deposit(anna_savings.account_number, 5000)
+    bank.withdraw(anna_savings.account_number, 1000)
+    print("Анна после операций:", anna_savings)
+
+    bank.deposit(boris_premium.account_number, 2000)
+    bank.withdraw(boris_premium.account_number, 500)
+    print("Борис (премиум):   ", boris_premium)
+
+    bank.deposit(boris_invest.account_number, 3000)
+    boris_invest.invest("stocks", 1000)
+    boris_invest.invest("bonds", 500)
+    print("Борис (инвестиции):", boris_invest)
+
+    print("\n=== 4. Вход в систему ===")
+    print("Верный пароль:", bank.authenticate_client("C001", "anna123"))
+    try:
+        bank.authenticate_client("C001", "неверный")
+    except AuthenticationError as error:
+        print("Ошибка:", error)
+
+    print("\n=== 5. Три неверные попытки = блокировка ===")
+    for attempt in range(1, 4):
+        try:
+            bank.authenticate_client("C003", "неверный")
+        except AuthenticationError as error:
+            print(f"  Попытка {attempt}: {error}")
+        except ClientBlockedError as error:
+            print(f"  Попытка {attempt}: {error}")
+
+    print("Статус Глеба:", gleb.status().value)
+
+    print("\n=== 6. Заморозка и разморозка счёта ===")
+    bank.freeze_account(boris_premium.account_number)
+    print("После заморозки:", boris_premium)
+    try:
+        bank.deposit(boris_premium.account_number, 100)
+    except AccountFrozenError as error:
+        print("Ошибка:", error)
+
+    bank.unfreeze_account(boris_premium.account_number)
+    bank.deposit(boris_premium.account_number, 100)
+    print("После разморозки:", boris_premium)
+
+    print("\n=== 7. Ночной запрет операций ===")
+    # отдельный банк, у которого «всегда» 02:30
+    night_bank = Bank("Ночной банк", now_provider=lambda: datetime(2026, 1, 1, 2, 30))
+    night_client = Client("C900", "Ночной Клиент", 30, "night123")
+    night_bank.add_client(night_client)
+    night_account = night_bank.open_account("C900", "bank")
+    try:
+        night_bank.deposit(night_account.account_number, 1000)
+    except NightOperationError as error:
+        print("Ошибка:", error)
+
+    print("\n=== 8. Поиск счетов ===")
+    for account in bank.search_accounts("Борис"):
+        print("Найден:", account)
+    for account in bank.search_accounts(anna_savings.account_number):
+        print("Найден по номеру:", account)
+
+    print("\n=== 9. Общий баланс и рейтинг клиентов ===")
+    print(f"Общий баланс банка: {bank.get_total_balance():.2f} {Currency.RUB.value}")
+    for place, row in enumerate(bank.get_clients_ranking(), start=1):
+        print(f"  {place}. {row['клиент']} ({row['id']}): {row['баланс']:.2f}")
+
+    print("\n=== 10. Закрытие счёта ===")
+    temp_account = bank.open_account("C001", "bank")
+    bank.deposit(temp_account.account_number, 100)
+    try:
+        bank.close_account(temp_account.account_number)
+    except InvalidOperationError as error:
+        print("Ошибка:", error)
+
+    bank.withdraw(temp_account.account_number, 100)
+    bank.close_account(temp_account.account_number)
+    print("Счёт закрыт:", temp_account)
+    try:
+        bank.get_account(temp_account.account_number)
+    except AccountNotFoundError as error:
+        print("Ошибка:", error)
+
+    print("\n=== 11. Подозрительные действия ===")
+    for action in gleb.suspicious_actions():
+        print("  Глеб:", action)
+    for action in night_client.suspicious_actions():
+        print("  Ночной клиент:", action)
+
+
 if __name__ == "__main__":
     demo_day1()
     demo_day2()
+    demo_day3()
