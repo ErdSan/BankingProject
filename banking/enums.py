@@ -21,3 +21,18 @@ class ClientStatus(str, Enum):
     """Статусы клиента банка."""
     ACTIVE = "active"
     BLOCKED = "blocked"
+
+
+class TransactionType(str, Enum):
+    """Типы транзакций."""
+    TRANSFER = "transfer"
+    DEPOSIT = "deposit"
+    WITHDRAWAL = "withdrawal"
+
+
+class TransactionStatus(str, Enum):
+    """Статусы транзакции."""
+    PENDING = "pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"

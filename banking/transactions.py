@@ -1,0 +1,373 @@
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+from .accounts import PremiumAccount
+from .enums import (
+    AccountStatus,
+    Currency,
+    TransactionStatus,
+    TransactionType,
+)
+from .exceptions import (
+    AccountClosedError,
+    AccountFrozenError,
+    AccountNotFoundError,
+    BankError,
+    InsufficientFundsError,
+    InvalidOperationError,
+    TransactionNotFoundError,
+)
+
+
+def _check_amount(amount):
+    """Проверяет, что сумма — положительное число."""
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        raise InvalidOperationError(
+            f"Сумма должна быть числом, а не {type(amount).__name__}"
+        )
+    if amount <= 0:
+        raise InvalidOperationError(f"Сумма должна быть больше нуля, получено: {amount}")
+
+
+def _check_commission(commission):
+    """Проверяет, что комиссия — неотрицательное число."""
+    if isinstance(commission, bool) or not isinstance(commission, (int, float)):
+        raise InvalidOperationError("Комиссия должна быть числом")
+    if commission < 0:
+        raise InvalidOperationError(f"Комиссия не может быть отрицательной: {commission}")
+
+
+class Transaction:
+    """Одна транзакция: перевод, пополнение или снятие."""
+
+    def __init__(
+        self,
+        amount,
+        currency,
+        sender=None,
+        recipient=None,
+        transaction_type=TransactionType.TRANSFER,
+        commission=0.0,
+        priority=0,
+    ):
+        _check_amount(amount)
+        _check_commission(commission)
+
+        if not isinstance(currency, Currency):
+            raise InvalidOperationError("Валюта должна быть экземпляром Currency")
+        if not isinstance(transaction_type, TransactionType):
+            raise InvalidOperationError("Тип должен быть экземпляром TransactionType")
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise InvalidOperationError("Приоритет должен быть целым числом")
+
+        self.transaction_id = uuid4().hex[:8].upper()
+        self.transaction_type = transaction_type
+        self.amount = amount
+        self.currency = currency
+        self.commission = commission
+        self.sender = sender
+        self.recipient = recipient
+        self.priority = priority
+
+        # статус и причина отказа
+        self.status = TransactionStatus.PENDING
+        self.failure_reason = None
+
+        # время жизни транзакции
+        self.created_at = datetime.now()
+        self.updated_at = self.created_at
+        self.executed_at = None
+        self.ready_at = None  # заполняет очередь при добавлении
+        self.attempts = 0
+
+    # --- изменение состояния ---
+    def mark_attempt(self):
+        self.attempts += 1
+        self.updated_at = datetime.now()
+
+    def mark_completed(self):
+        self.status = TransactionStatus.COMPLETED
+        self.failure_reason = None
+        self.executed_at = datetime.now()
+        self.updated_at = self.executed_at
+
+    def mark_failed(self, reason):
+        self.status = TransactionStatus.FAILED
+        self.failure_reason = reason
+        self.updated_at = datetime.now()
+
+    def cancel(self, reason="отменена пользователем"):
+        if self.status != TransactionStatus.PENDING:
+            raise InvalidOperationError("Отменить можно только ожидающую транзакцию")
+        self.status = TransactionStatus.CANCELLED
+        self.failure_reason = reason
+        self.updated_at = datetime.now()
+
+    # --- информация ---
+    def get_transaction_info(self):
+        return {
+            "id": self.transaction_id,
+            "тип": self.transaction_type.value,
+            "сумма": self.amount,
+            "валюта": self.currency.value,
+            "комиссия": self.commission,
+            "отправитель": self.sender,
+            "получатель": self.recipient,
+            "статус": self.status.value,
+            "причина_отказа": self.failure_reason,
+            "создана": self.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "выполнена": (
+                self.executed_at.strftime("%Y-%m-%d %H:%M:%S")
+                if self.executed_at else None
+            ),
+            "попыток": self.attempts,
+        }
+
+    def __str__(self):
+        return (
+            f"[Transaction] {self.transaction_id} | "
+            f"{self.transaction_type.value} | "
+            f"{self.amount} {self.currency.value} | "
+            f"комиссия {self.commission} | "
+            f"{self.sender or '-'} -> {self.recipient or '-'} | "
+            f"{self.status.value}"
+        )
+
+
+class TransactionQueue:
+    """Очередь транзакций: приоритеты, отложенные операции и отмена."""
+
+    def __init__(self):
+        self._items = []
+
+    def add(self, transaction, delay_minutes=0):
+        if transaction.status != TransactionStatus.PENDING:
+            raise InvalidOperationError(
+                "В очередь можно добавлять только ожидающие транзакции"
+            )
+        if self._find(transaction.transaction_id) is not None:
+            raise InvalidOperationError("Транзакция уже находится в очереди")
+
+        transaction.ready_at = datetime.now() + timedelta(minutes=delay_minutes)
+        self._items.append(transaction)
+        return transaction
+
+    def cancel(self, transaction_id):
+        transaction = self._find(transaction_id)
+        if transaction is None:
+            raise TransactionNotFoundError(
+                f"Транзакция {transaction_id} не найдена в очереди"
+            )
+        transaction.cancel()
+        self._items.remove(transaction)
+        return transaction
+
+    def get_ready(self, now=None):
+        """Транзакции, которые можно выполнять: сначала с большим приоритетом."""
+        if now is None:
+            now = datetime.now()
+        ready = [
+            t for t in self._items
+            if t.status == TransactionStatus.PENDING and t.ready_at <= now
+        ]
+        ready.sort(key=lambda t: (-t.priority, t.created_at))
+        return ready
+
+    def delayed(self, now=None):
+        """Транзакции, время которых ещё не пришло."""
+        if now is None:
+            now = datetime.now()
+        return [
+            t for t in self._items
+            if t.status == TransactionStatus.PENDING and t.ready_at > now
+        ]
+
+    def remove_finished(self):
+        self._items = [
+            t for t in self._items if t.status == TransactionStatus.PENDING
+        ]
+
+    def all(self):
+        return list(self._items)
+
+    def size(self):
+        return len(self._items)
+
+    def _find(self, transaction_id):
+        for transaction in self._items:
+            if transaction.transaction_id == transaction_id:
+                return transaction
+        return None
+
+    def __len__(self):
+        return len(self._items)
+
+    def __str__(self):
+        return f"[TransactionQueue] в очереди: {len(self._items)}"
+
+
+class TransactionProcessor:
+    """Выполняет транзакции из очереди: комиссии, конвертация, повторы."""
+
+    MAX_ATTEMPTS = 3            # первая попытка + 2 повторные
+    EXTERNAL_COMMISSION_RATE = 0.01  # 1% за внешний перевод
+
+    # учебная модель: повторяем любую ошибку банка (в реальности — только временные)
+
+    # учебные курсы валют к рублю
+    RATES_TO_RUB = {
+        Currency.RUB: 1.0,
+        Currency.USD: 90.0,
+        Currency.EUR: 100.0,
+        Currency.KZT: 0.20,
+        Currency.CNY: 12.0,
+    }
+
+    def __init__(self, bank, now_provider=None):
+        self.bank = bank
+        self._now_provider = now_provider or datetime.now
+        self._errors = []
+
+    def process(self, queue, now=None):
+        """Обрабатывает все готовые транзакции очереди и возвращает их список."""
+        ready = queue.get_ready(now)
+        for transaction in ready:
+            self._process_one(transaction)
+        queue.remove_finished()
+        return ready
+
+    def _process_one(self, transaction):
+        for attempt in range(1, self.MAX_ATTEMPTS + 1):
+            transaction.mark_attempt()
+            try:
+                self._execute(transaction)
+                transaction.mark_completed()
+                return transaction
+            except BankError as error:
+                self._log_error(transaction, attempt, error)
+                if attempt == self.MAX_ATTEMPTS:
+                    transaction.mark_failed(str(error))
+        return transaction
+
+    def _execute(self, transaction):
+        if transaction.transaction_type == TransactionType.TRANSFER:
+            self._execute_transfer(transaction)
+        elif transaction.transaction_type == TransactionType.DEPOSIT:
+            self._execute_deposit(transaction)
+        elif transaction.transaction_type == TransactionType.WITHDRAWAL:
+            self._execute_withdrawal(transaction)
+        else:
+            raise InvalidOperationError(
+                f"Неизвестный тип транзакции: {transaction.transaction_type}"
+            )
+
+    def _execute_transfer(self, transaction):
+        if not transaction.sender:
+            raise InvalidOperationError("Не указан отправитель перевода")
+        if not transaction.recipient:
+            raise InvalidOperationError("Не указан получатель перевода")
+
+        sender = self.bank.get_account(transaction.sender)
+        recipient = self._find_account(transaction.recipient)  # None = внешний
+
+        self._ensure_active(sender)
+        if recipient is not None:
+            self._ensure_active(recipient)
+
+        # запрет переводов при минусе — кроме премиум-счёта
+        if sender.balance() < 0 and not isinstance(sender, PremiumAccount):
+            raise InvalidOperationError(
+                "Перевод с отрицательного баланса запрещён (кроме премиум-счёта)"
+            )
+
+        debit = self._convert(
+            transaction.amount, transaction.currency, sender.currency
+        )
+
+        # комиссия только за внешние переводы
+        commission = 0.0
+        if recipient is None:
+            commission = round(debit * self.EXTERNAL_COMMISSION_RATE, 2)
+        transaction.commission = commission
+
+        total = round(debit + commission, 2)
+
+        # у обычного счёта денег должно хватать; премиум может уйти в овердрафт
+        # (у премиум-счёта есть ещё своя фиксированная комиссия за снятие)
+        if not isinstance(sender, PremiumAccount) and total > sender.balance():
+            raise InsufficientFundsError(
+                f"Недостаточно средств: нужно {total} {sender.currency.value}, "
+                f"доступно {sender.balance()}"
+            )
+
+        self.bank.withdraw(transaction.sender, total)
+
+        if recipient is not None:
+            credit = self._convert(
+                transaction.amount, transaction.currency, recipient.currency
+            )
+            self.bank.deposit(transaction.recipient, credit)
+
+    def _execute_deposit(self, transaction):
+        if not transaction.recipient:
+            raise InvalidOperationError("Не указан получатель пополнения")
+
+        recipient = self.bank.get_account(transaction.recipient)
+        self._ensure_active(recipient)
+        transaction.commission = 0.0
+
+        credit = self._convert(
+            transaction.amount, transaction.currency, recipient.currency
+        )
+        self.bank.deposit(transaction.recipient, credit)
+
+    def _execute_withdrawal(self, transaction):
+        if not transaction.sender:
+            raise InvalidOperationError("Не указан отправитель снятия")
+
+        sender = self.bank.get_account(transaction.sender)
+        self._ensure_active(sender)
+        transaction.commission = 0.0
+
+        debit = self._convert(
+            transaction.amount, transaction.currency, sender.currency
+        )
+        if not isinstance(sender, PremiumAccount) and debit > sender.balance():
+            raise InsufficientFundsError(
+                f"Недостаточно средств: нужно {debit} {sender.currency.value}, "
+                f"доступно {sender.balance()}"
+            )
+
+        self.bank.withdraw(transaction.sender, debit)
+
+    # --- вспомогательные методы ---
+    def _find_account(self, account_number):
+        try:
+            return self.bank.get_account(account_number)
+        except AccountNotFoundError:
+            return None
+
+    def _ensure_active(self, account):
+        if account.status() == AccountStatus.FROZEN:
+            raise AccountFrozenError(f"Счёт {account.account_number} заморожен")
+        if account.status() == AccountStatus.CLOSED:
+            raise AccountClosedError(f"Счёт {account.account_number} закрыт")
+
+    def _convert(self, amount, source, target):
+        if source == target:
+            return round(amount, 2)
+        return round(amount * self.RATES_TO_RUB[source] / self.RATES_TO_RUB[target], 2)
+
+    def _log_error(self, transaction, attempt, error):
+        self._errors.append({
+            "время": self._now_provider().strftime("%Y-%m-%d %H:%M:%S"),
+            "транзакция": transaction.transaction_id,
+            "попытка": attempt,
+            "ошибка": str(error),
+        })
+
+    def get_errors(self):
+        return list(self._errors)
+
+    def clear_errors(self):
+        self._errors = []

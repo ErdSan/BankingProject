@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from banking import (
     BankAccount,
@@ -8,6 +8,11 @@ from banking import (
     Currency,
     Bank,
     Client,
+    Transaction,
+    TransactionQueue,
+    TransactionProcessor,
+    TransactionType,
+    TransactionStatus,
     AccountFrozenError,
     AccountClosedError,
     AccountNotFoundError,
@@ -301,7 +306,120 @@ def demo_day3():
         print("  Ночной клиент:", action)
 
 
+def demo_day4():
+    print("\nДЕНЬ 4: Система транзакций\n")
+
+    bank = Bank("Транзакционный банк",
+                now_provider=lambda: datetime(2026, 1, 1, 12, 0))
+    bank.add_client(Client("C401", "Анна Орлова", 30, "anna401"))
+    bank.add_client(Client("C402", "Борис Крылов", 40, "boris402"))
+    bank.add_client(Client("C403", "Виктор Зайцев", 25, "victor403"))
+
+    anna_rub = bank.open_account("C401", "bank", currency=Currency.RUB)
+    anna_usd = bank.open_account("C401", "bank", currency=Currency.USD)
+    boris_premium = bank.open_account(
+        "C402", "premium", currency=Currency.RUB,
+        overdraft_limit=3000.0, commission=50.0, withdrawal_limit=20_000.0,
+    )
+    victor_rub = bank.open_account("C403", "bank", currency=Currency.RUB)
+
+    bank.deposit(anna_rub.account_number, 20_000)
+    bank.deposit(boris_premium.account_number, 1_000)
+    bank.deposit(victor_rub.account_number, 500)
+
+    # премиум-счёт можно увести в минус
+    bank.withdraw(boris_premium.account_number, 1_500)
+    # замороженный счёт не сможет отправить перевод
+    bank.freeze_account(victor_rub.account_number)
+
+    print("=== 1. Счета перед операциями ===")
+    for account in (anna_rub, anna_usd, boris_premium, victor_rub):
+        print(" ", account)
+
+    print("\n=== 2. Создание 10 транзакций ===")
+    transactions = [
+        # обычный перевод между счетами в рублях
+        Transaction(1_000, Currency.RUB, anna_rub.account_number,
+                    boris_premium.account_number),
+        # перевод с конвертацией RUB -> USD
+        Transaction(9_000, Currency.RUB, anna_rub.account_number,
+                    anna_usd.account_number),
+        # внешний перевод — будет комиссия
+        Transaction(2_000, Currency.RUB, anna_rub.account_number, "EXT-777"),
+        # отправитель заморожен — перевод упадёт
+        Transaction(100, Currency.RUB, victor_rub.account_number,
+                    anna_rub.account_number),
+        # с минусового премиум-счёта переводить можно (приоритет 5)
+        Transaction(100, Currency.RUB, boris_premium.account_number,
+                    anna_rub.account_number, priority=5),
+        # слишком большая сумма — не хватит денег
+        Transaction(999_999, Currency.RUB, anna_rub.account_number,
+                    boris_premium.account_number),
+        # пополнение и снятие
+        Transaction(3_000, Currency.RUB, recipient=anna_rub.account_number,
+                    transaction_type=TransactionType.DEPOSIT),
+        Transaction(500, Currency.RUB, sender=anna_rub.account_number,
+                    transaction_type=TransactionType.WITHDRAWAL),
+        # приоритет 10 — выполнится самым первым
+        Transaction(300, Currency.RUB, anna_rub.account_number,
+                    boris_premium.account_number, priority=10),
+        # отложенный внешний перевод на час
+        Transaction(500, Currency.RUB, anna_rub.account_number, "EXT-888"),
+    ]
+    for transaction in transactions:
+        print(" ", transaction)
+
+    print("\n=== 3. Очередь: приоритеты, отложенная операция, отмена ===")
+    queue = TransactionQueue()
+    for index, transaction in enumerate(transactions, start=1):
+        delay = 60 if index == 10 else 0  # последняя ждёт час
+        queue.add(transaction, delay_minutes=delay)
+
+    print("В очереди:", queue.size())
+    print("Отложенных:", len(queue.delayed()))
+
+    cancelled = queue.cancel(transactions[7].transaction_id)  # снятие 500
+    print("Отменена:", cancelled)
+
+    print("\n=== 4. Обработка очереди ===")
+    processor = TransactionProcessor(bank)
+    processed = processor.process(queue)
+    print("Выполнено за проход:", len(processed))
+    for transaction in processed:
+        print(" ", transaction)
+        if transaction.status == TransactionStatus.FAILED:
+            print("     причина:", transaction.failure_reason)
+
+    print("\n=== 5. Журнал ошибок процессора ===")
+    for error in processor.get_errors():
+        print(f"  {error['время']} | {error['транзакция']} | "
+              f"попытка {error['попытка']}: {error['ошибка']}")
+
+    print("\n=== 6. Отложенная операция ===")
+    print("Осталось в очереди:", queue.size())
+    for transaction in queue.delayed():
+        print("  ждёт:", transaction)
+
+    future = datetime.now() + timedelta(hours=2)
+    for transaction in processor.process(queue, now=future):
+        print("  выполнена:", transaction)
+
+    print("\n=== 7. Итоговые балансы ===")
+    for account in (anna_rub, anna_usd, boris_premium, victor_rub):
+        print(" ", account)
+
+    print("\nКомиссия за внешний перевод T3:",
+          transactions[2].commission, transactions[2].currency.value)
+    print("Конвертация T2: на USD-счёте", anna_usd.balance(), "USD")
+    print("Премиум-счёт пережил перевод с минуса (T5)")
+    print("Замороженный счёт Виктора:", victor_rub.status().value)
+
+    print("\nПример get_transaction_info() для T3:")
+    print(" ", transactions[2].get_transaction_info())
+
+
 if __name__ == "__main__":
     demo_day1()
     demo_day2()
     demo_day3()
+    demo_day4()
