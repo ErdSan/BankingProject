@@ -4,6 +4,8 @@ from .enums import (
     ClientStatus,
     TransactionType,
     TransactionStatus,
+    LogLevel,
+    RiskLevel,
 )
 from .exceptions import (
     BankError,
@@ -30,10 +32,11 @@ from .accounts import (
 from .clients import Client
 from .bank import Bank
 from .transactions import Transaction, TransactionQueue, TransactionProcessor
+from .audit import AuditLog, RiskAnalyzer
 
 __all__ = [
     "AccountStatus", "Currency", "ClientStatus",
-    "TransactionType", "TransactionStatus",
+    "TransactionType", "TransactionStatus", "LogLevel", "RiskLevel",
     "BankError", "InvalidOperationError", "AccountFrozenError",
     "AccountClosedError", "InsufficientFundsError", "InvalidAssetTypeError",
     "ClientNotFoundError", "AccountNotFoundError", "AuthenticationError",
@@ -43,4 +46,5 @@ __all__ = [
     "SavingsAccount", "PremiumAccount", "InvestmentAccount",
     "Client", "Bank",
     "Transaction", "TransactionQueue", "TransactionProcessor",
+    "AuditLog", "RiskAnalyzer",
 ]

@@ -7,7 +7,8 @@ from .accounts import (
     InvestmentAccount,
 )
 from .clients import Client
-from .enums import Currency
+from .audit import AuditLog
+from .enums import Currency, RiskLevel
 from .exceptions import (
     AccountNotFoundError,
     AuthenticationError,
@@ -34,6 +35,12 @@ class Bank:
         self._accounts = {}       # account_number -> счёт
         self._account_owners = {}  # account_number -> client_id
 
+        # анализатор риска подключается при желании (см. День 5)
+        self.risk_analyzer = None
+
+        # журнал аудита ведёт сам банк
+        self.audit_log = AuditLog(now_provider=self._now_provider)
+
     # --- поиск клиента и счёта ---
     def get_client(self, client_id):
         client = self._clients.get(client_id)
@@ -47,6 +54,17 @@ class Bank:
             raise AccountNotFoundError(f"Счёт {account_number} не найден")
         return account
 
+    def get_client_by_account(self, account_number):
+        client_id = self._account_owners.get(account_number)
+        if client_id is None:
+            raise AccountNotFoundError(
+                f"Счёт {account_number} не привязан к клиенту"
+            )
+        return self.get_client(client_id)
+
+    def get_all_accounts(self):
+        return list(self._accounts.values())
+
     # --- клиенты ---
     def add_client(self, client):
         if not isinstance(client, Client):
@@ -56,6 +74,10 @@ class Bank:
                 f"Клиент с ID {client.client_id} уже существует"
             )
         self._clients[client.client_id] = client
+        self.audit_log.info(
+            "Добавлен клиент",
+            {"id": client.client_id, "фио": client.full_name},
+        )
         return client
 
     # --- счета ---
@@ -69,6 +91,14 @@ class Bank:
         self._accounts[account.account_number] = account
         self._account_owners[account.account_number] = client.client_id
         client.add_account(account.account_number)
+        self.audit_log.info(
+            "Открыт счёт",
+            {
+                "счёт": account.account_number,
+                "тип": type(account).__name__,
+                "клиент": client.full_name,
+            },
+        )
         return account
 
     def _create_account(self, owner, account_type, options):
@@ -117,16 +147,19 @@ class Bank:
         # закрытый счёт убираем из банка
         del self._accounts[account_number]
         self._account_owners.pop(account_number, None)
+        self.audit_log.info("Закрыт счёт", {"счёт": account_number})
         return account
 
     def freeze_account(self, account_number):
         account = self.get_account(account_number)
         account.freeze()
+        self.audit_log.warning("Счёт заморожен", {"счёт": account_number})
         return account
 
     def unfreeze_account(self, account_number):
         account = self.get_account(account_number)
         account.unfreeze()
+        self.audit_log.info("Счёт разморожен", {"счёт": account_number})
         return account
 
     # --- безопасность ---
@@ -135,17 +168,30 @@ class Bank:
 
         if client.is_blocked():
             client.mark_suspicious("вход в заблокированный аккаунт")
+            self.audit_log.critical(
+                "Попытка входа в заблокированный аккаунт",
+                {"id": client_id},
+            )
             raise ClientBlockedError(f"Клиент {client_id} заблокирован")
 
         if client.is_password_correct(password):
             client.reset_failed_attempts()
+            self.audit_log.info("Успешный вход клиента", {"id": client_id})
             return True
 
         attempts = client.register_failed_attempt()
         client.mark_suspicious(f"неудачная попытка входа (попытка {attempts})")
+        self.audit_log.warning(
+            "Неудачная попытка входа",
+            {"id": client_id, "попытка": attempts},
+        )
 
         if attempts >= Client.MAX_FAILED_ATTEMPTS:
             client.block()
+            self.audit_log.critical(
+                "Клиент заблокирован после неудачных попыток входа",
+                {"id": client_id, "попыток": attempts},
+            )
             raise ClientBlockedError(
                 f"Клиент {client_id} заблокирован после "
                 f"{attempts} неудачных попыток входа"
@@ -171,8 +217,21 @@ class Bank:
             self._check_operation_time()
         except NightOperationError:
             self._mark_owner_suspicious(account_number, "попытка операции ночью")
+            self.audit_log.warning(
+                "Пополнение ночью отклонено",
+                {"счёт": account_number, "сумма": amount},
+            )
             raise
-        return account.deposit(amount)
+        result = account.deposit(amount)
+        self.audit_log.info(
+            "Пополнение счёта",
+            {
+                "счёт": account_number,
+                "сумма": amount,
+                "валюта": account.currency.value,
+            },
+        )
+        return result
 
     def withdraw(self, account_number, amount):
         account = self.get_account(account_number)
@@ -180,14 +239,52 @@ class Bank:
             self._check_operation_time()
         except NightOperationError:
             self._mark_owner_suspicious(account_number, "попытка операции ночью")
+            self.audit_log.warning(
+                "Снятие ночью отклонено",
+                {"счёт": account_number, "сумма": amount},
+            )
             raise
-        return account.withdraw(amount)
+        result = account.withdraw(amount)
+        self.audit_log.info(
+            "Снятие со счёта",
+            {
+                "счёт": account_number,
+                "сумма": amount,
+                "валюта": account.currency.value,
+            },
+        )
+        return result
 
     def _mark_owner_suspicious(self, account_number, reason):
         client_id = self._account_owners.get(account_number)
         client = self._clients.get(client_id)
         if client is not None:
             client.mark_suspicious(reason)
+
+    # --- риск-контроль ---
+    def check_risk(self, transaction):
+        """Возвращает True, если операцию нужно заблокировать."""
+        if self.risk_analyzer is None:
+            return False
+
+        level = self.risk_analyzer.analyze(transaction)
+        if level != RiskLevel.LOW:
+            analysis = self.risk_analyzer.get_analysis(transaction.transaction_id)
+            details = {
+                "транзакция": transaction.transaction_id,
+                "сумма": f"{transaction.amount} {transaction.currency.value}",
+                "уровень": level.value,
+                "признаки": analysis["признаки"] if analysis else [],
+            }
+            if level == RiskLevel.HIGH:
+                self.audit_log.critical(
+                    "Опасная операция заблокирована", details
+                )
+            else:
+                self.audit_log.warning(
+                    "Операция с повышенным риском", details
+                )
+        return level == RiskLevel.HIGH
 
     # --- поиск и аналитика ---
     def search_accounts(self, query):

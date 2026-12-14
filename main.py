@@ -13,6 +13,8 @@ from banking import (
     TransactionProcessor,
     TransactionType,
     TransactionStatus,
+    LogLevel,
+    RiskAnalyzer,
     AccountFrozenError,
     AccountClosedError,
     AccountNotFoundError,
@@ -418,8 +420,213 @@ def demo_day4():
     print(" ", transactions[2].get_transaction_info())
 
 
+def demo_day5():
+    print("\nДЕНЬ 5: Аудит и риск-анализ\n")
+
+    # фиксированное время — чтобы демо было одинаковым при каждом запуске
+    fixed_time = datetime(2026, 1, 1, 12, 0)
+    bank = Bank("Аудиторский банк", now_provider=lambda: fixed_time)
+
+    anna = Client("C501", "Анна Смирнова", 30, "anna501")
+    boris = Client("C502", "Борис Волков", 35, "boris502")
+    victor = Client("C503", "Виктор Соколов", 28, "victor503")
+    gleb = Client("C504", "Глеб Морозов", 22, "gleb504")
+
+    print("=== 1. Подготовка клиентов и счетов ===")
+    for client in (anna, boris, victor, gleb):
+        bank.add_client(client)
+        print(" ", client)
+
+    anna_acc = bank.open_account("C501", "bank")
+    boris_acc = bank.open_account("C502", "bank")
+    victor_acc = bank.open_account("C503", "bank")
+    gleb_acc = bank.open_account("C504", "bank")
+
+    # начальные суммы (прямое пополнение через банк, без риск-анализа)
+    bank.deposit(anna_acc.account_number, 500_000)
+    bank.deposit(boris_acc.account_number, 500_000)
+    bank.deposit(victor_acc.account_number, 500_000)
+    bank.deposit(gleb_acc.account_number, 1_000)
+
+    # подключаем анализатор риска к банку
+    analyzer = RiskAnalyzer(bank)
+    bank.risk_analyzer = analyzer
+
+    processor = TransactionProcessor(bank, now_provider=lambda: fixed_time)
+
+    def operation(amount, sender=None, recipient=None,
+                  transaction_type=TransactionType.TRANSFER,
+                  created_at=fixed_time):
+        """Короткая обёртка, чтобы не повторять created_at в демо."""
+        return Transaction(
+            amount, Currency.RUB,
+            sender=sender, recipient=recipient,
+            transaction_type=transaction_type,
+            created_at=created_at,
+        )
+
+    # --- обычные операции ---
+    normal = [
+        operation(
+            5_000, recipient=anna_acc.account_number,
+            transaction_type=TransactionType.DEPOSIT,
+        ),
+        operation(
+            2_000, sender=anna_acc.account_number,
+            transaction_type=TransactionType.WITHDRAWAL,
+        ),
+        operation(
+            1_000, anna_acc.account_number, boris_acc.account_number,
+        ),
+        operation(
+            2_000, victor_acc.account_number, anna_acc.account_number,
+        ),
+    ]
+
+    queue = TransactionQueue()
+    for transaction in normal:
+        queue.add(transaction)
+
+    print("\n=== 2. Обычные операции (низкий риск) ===")
+    for transaction in processor.process(queue):
+        analysis = analyzer.get_analysis(transaction.transaction_id)
+        print(
+            f"  {transaction.transaction_id} | {transaction.status.value} | "
+            f"риск: {analysis['уровень']} | "
+            f"{transaction.amount} {transaction.currency.value}"
+        )
+
+    # --- подозрительные операции днём ---
+    suspicious_day = [
+        # крупная сумма, но получатель внутренний: средний риск
+        operation(
+            150_000, boris_acc.account_number, anna_acc.account_number,
+        ),
+        # крупная сумма + новый внешний счёт + частые операции: высокий риск
+        operation(
+            150_000, anna_acc.account_number, "EXT-NEW-777",
+        ),
+        # серия переводов на новые внешние счета
+        operation(1_000, victor_acc.account_number, "EXT-BURST-1"),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-2"),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-3"),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-4"),
+    ]
+
+    queue = TransactionQueue()
+    for transaction in suspicious_day:
+        queue.add(transaction)
+
+    print("\n=== 3. Подозрительные операции днём ===")
+    for transaction in processor.process(queue):
+        analysis = analyzer.get_analysis(transaction.transaction_id)
+        print(
+            f"  {transaction.transaction_id} | {transaction.status.value} | "
+            f"риск: {analysis['уровень']} | "
+            f"{transaction.amount} {transaction.currency.value}"
+        )
+        if transaction.failure_reason:
+            print("     причина:", transaction.failure_reason)
+        for flag in analysis["признаки"]:
+            print("     признак:", flag)
+
+    # --- ночная операция ---
+    night_time = datetime(2026, 1, 1, 2, 30)
+    night_transaction = operation(
+        1_000, boris_acc.account_number, anna_acc.account_number,
+        created_at=night_time,
+    )
+
+    queue = TransactionQueue()
+    queue.add(night_transaction)
+
+    print("\n=== 4. Ночная операция ===")
+    for transaction in processor.process(queue):
+        analysis = analyzer.get_analysis(transaction.transaction_id)
+        print(
+            f"  {transaction.transaction_id} | {transaction.status.value} | "
+            f"риск: {analysis['уровень']}"
+        )
+        print("     причина:", transaction.failure_reason)
+        for flag in analysis["признаки"]:
+            print("     признак:", flag)
+
+    # --- операция с ошибкой (для статистики ошибок) ---
+    error_transaction = operation(
+        50_000, gleb_acc.account_number, anna_acc.account_number,
+    )
+
+    queue = TransactionQueue()
+    queue.add(error_transaction)
+
+    print("\n=== 5. Операция с недостатком средств ===")
+    for transaction in processor.process(queue):
+        analysis = analyzer.get_analysis(transaction.transaction_id)
+        print(
+            f"  {transaction.transaction_id} | {transaction.status.value} | "
+            f"риск: {analysis['уровень']}"
+        )
+        print("     причина:", transaction.failure_reason)
+        print("     попыток:", transaction.attempts)
+
+    # --- отчёт по журналу аудита ---
+    print("\n=== 6. Журнал аудита ===")
+    print("Всего записей:", bank.audit_log.size())
+    print("По уровням:", bank.audit_log.statistics())
+
+    print("\nТолько критические записи:")
+    for record in bank.audit_log.by_level(LogLevel.CRITICAL):
+        print(f"  {record['время']} | {record['сообщение']}")
+
+    print("\nПоиск по слову «заблокирована»:")
+    for record in bank.audit_log.search("заблокирована"):
+        print(f"  {record['уровень'].upper()} | {record['сообщение']}")
+        print("     детали:", record["детали"])
+
+    # --- отчёт по подозрительным операциям ---
+    print("\n=== 7. Отчёт: подозрительные операции ===")
+    for row in analyzer.get_suspicious_operations():
+        print(
+            f"  {row['transaction_id']} | {row['клиент']} | "
+            f"{row['сумма']} {row['валюта']} | риск: {row['уровень']}"
+        )
+        for flag in row["признаки"]:
+            print("     признак:", flag)
+
+    # --- риск-профили клиентов ---
+    print("\n=== 8. Отчёт: риск-профили клиентов ===")
+    for client in (anna, boris, victor, gleb):
+        profile = analyzer.get_client_risk_profile(client.client_id)
+        print(
+            f"  {profile['клиент']} ({profile['id']}): "
+            f"операций {profile['всего_операций']}, "
+            f"итоговый риск: {profile['итоговый_уровень']}"
+        )
+        print(
+            f"     низкий: {profile['низкий']}, "
+            f"средний: {profile['средний']}, "
+            f"высокий: {profile['высокий']}, "
+            f"подозрительных: {profile['подозрительных']}"
+        )
+
+    # --- статистика ошибок процессора ---
+    print("\n=== 9. Отчёт: статистика ошибок ===")
+    for reason, count in processor.get_error_statistics().items():
+        print(f"  {count} раз: {reason}")
+
+    # --- сохранение журнала в файл ---
+    print("\n=== 10. Сохранение журнала аудита ===")
+    path = bank.audit_log.save_to_file("audit_day5.log")
+    print("Журнал сохранён в файл:", path)
+
+    print("\n=== 11. Итоговые балансы ===")
+    for account in (anna_acc, boris_acc, victor_acc, gleb_acc):
+        print(" ", account)
+
+
 if __name__ == "__main__":
     demo_day1()
     demo_day2()
     demo_day3()
     demo_day4()
+    demo_day5()

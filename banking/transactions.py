@@ -49,6 +49,7 @@ class Transaction:
         transaction_type=TransactionType.TRANSFER,
         commission=0.0,
         priority=0,
+        created_at=None,
     ):
         _check_amount(amount)
         _check_commission(commission)
@@ -59,6 +60,8 @@ class Transaction:
             raise InvalidOperationError("Тип должен быть экземпляром TransactionType")
         if isinstance(priority, bool) or not isinstance(priority, int):
             raise InvalidOperationError("Приоритет должен быть целым числом")
+        if created_at is not None and not isinstance(created_at, datetime):
+            raise InvalidOperationError("created_at должен быть datetime")
 
         self.transaction_id = uuid4().hex[:8].upper()
         self.transaction_type = transaction_type
@@ -73,8 +76,8 @@ class Transaction:
         self.status = TransactionStatus.PENDING
         self.failure_reason = None
 
-        # время жизни транзакции
-        self.created_at = datetime.now()
+        # время жизни транзакции (created_at можно задать для демо)
+        self.created_at = created_at or datetime.now()
         self.updated_at = self.created_at
         self.executed_at = None
         self.ready_at = None  # заполняет очередь при добавлении
@@ -237,6 +240,12 @@ class TransactionProcessor:
         return ready
 
     def _process_one(self, transaction):
+        # опасные операции банк блокирует сразу, без повторных попыток
+        if self.bank.check_risk(transaction):
+            transaction.mark_attempt()
+            transaction.mark_failed("Заблокировано банком: высокий уровень риска")
+            return transaction
+
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
             transaction.mark_attempt()
             try:
@@ -359,15 +368,32 @@ class TransactionProcessor:
         return round(amount * self.RATES_TO_RUB[source] / self.RATES_TO_RUB[target], 2)
 
     def _log_error(self, transaction, attempt, error):
+        moment = self._now_provider().strftime("%Y-%m-%d %H:%M:%S")
         self._errors.append({
-            "время": self._now_provider().strftime("%Y-%m-%d %H:%M:%S"),
+            "время": moment,
             "транзакция": transaction.transaction_id,
             "попытка": attempt,
             "ошибка": str(error),
         })
+        self.bank.audit_log.error(
+            "Ошибка обработки транзакции",
+            {
+                "транзакция": transaction.transaction_id,
+                "попытка": attempt,
+                "ошибка": str(error),
+            },
+        )
 
     def get_errors(self):
         return list(self._errors)
+
+    def get_error_statistics(self):
+        """Сколько раз встречалась каждая ошибка."""
+        stats = {}
+        for error in self._errors:
+            text = error["ошибка"]
+            stats[text] = stats.get(text, 0) + 1
+        return stats
 
     def clear_errors(self):
         self._errors = []

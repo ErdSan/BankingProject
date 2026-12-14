@@ -36,3 +36,18 @@ class TransactionStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class LogLevel(str, Enum):
+    """Уровни важности записей аудита."""
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
+class RiskLevel(str, Enum):
+    """Уровни риска операции."""
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
