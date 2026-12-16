@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from .currencies import to_rub
 from .enums import LogLevel, RiskLevel, TransactionType
 from .exceptions import BankError, InvalidOperationError
 
@@ -131,15 +132,6 @@ class RiskAnalyzer:
     NIGHT_START = 0
     NIGHT_END = 5
 
-    # учебные курсы валют (те же, что в TransactionProcessor)
-    RATES_TO_RUB = {
-        "RUB": 1.0,
-        "USD": 90.0,
-        "EUR": 100.0,
-        "KZT": 0.20,
-        "CNY": 12.0,
-    }
-
     def __init__(self, bank):
         self.bank = bank
         self._history = []  # все проверенные операции
@@ -251,8 +243,7 @@ class RiskAnalyzer:
 
     # --- вспомогательные методы ---
     def _to_rub(self, amount, currency):
-        rate = self.RATES_TO_RUB.get(currency.value, 1.0)
-        return round(amount * rate, 2)
+        return to_rub(amount, currency)
 
     def _find_client(self, transaction):
         """Ищет клиента по счёту отправителя или получателя."""

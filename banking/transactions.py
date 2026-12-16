@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 from .accounts import PremiumAccount
+from .currencies import convert
 from .enums import (
     AccountStatus,
     Currency,
@@ -11,30 +13,22 @@ from .enums import (
 from .exceptions import (
     AccountClosedError,
     AccountFrozenError,
-    AccountNotFoundError,
     BankError,
     InsufficientFundsError,
     InvalidOperationError,
     TransactionNotFoundError,
 )
+from .money import to_money, money, ZERO_MONEY
 
 
 def _check_amount(amount):
     """Проверяет, что сумма — положительное число."""
-    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
-        raise InvalidOperationError(
-            f"Сумма должна быть числом, а не {type(amount).__name__}"
-        )
-    if amount <= 0:
-        raise InvalidOperationError(f"Сумма должна быть больше нуля, получено: {amount}")
+    return to_money(amount, "Сумма", allow_zero=False)
 
 
 def _check_commission(commission):
     """Проверяет, что комиссия — неотрицательное число."""
-    if isinstance(commission, bool) or not isinstance(commission, (int, float)):
-        raise InvalidOperationError("Комиссия должна быть числом")
-    if commission < 0:
-        raise InvalidOperationError(f"Комиссия не может быть отрицательной: {commission}")
+    return to_money(commission, "Комиссия", allow_zero=True)
 
 
 class Transaction:
@@ -50,9 +44,10 @@ class Transaction:
         commission=0.0,
         priority=0,
         created_at=None,
+        external=False,
     ):
-        _check_amount(amount)
-        _check_commission(commission)
+        amount = _check_amount(amount)
+        commission = _check_commission(commission)
 
         if not isinstance(currency, Currency):
             raise InvalidOperationError("Валюта должна быть экземпляром Currency")
@@ -62,6 +57,12 @@ class Transaction:
             raise InvalidOperationError("Приоритет должен быть целым числом")
         if created_at is not None and not isinstance(created_at, datetime):
             raise InvalidOperationError("created_at должен быть datetime")
+        if not isinstance(external, bool):
+            raise InvalidOperationError("Признак external должен быть True или False")
+        if external and transaction_type != TransactionType.TRANSFER:
+            raise InvalidOperationError(
+                "Внешним может быть только перевод (TRANSFER)"
+            )
 
         self.transaction_id = uuid4().hex[:8].upper()
         self.transaction_type = transaction_type
@@ -71,6 +72,7 @@ class Transaction:
         self.sender = sender
         self.recipient = recipient
         self.priority = priority
+        self.external = external
 
         # статус и причина отказа
         self.status = TransactionStatus.PENDING
@@ -116,6 +118,7 @@ class Transaction:
             "комиссия": self.commission,
             "отправитель": self.sender,
             "получатель": self.recipient,
+            "внешний": self.external,
             "статус": self.status.value,
             "причина_отказа": self.failure_reason,
             "создана": self.created_at.strftime("%Y-%m-%d %H:%M:%S"),
@@ -134,6 +137,7 @@ class Transaction:
             f"комиссия {self.commission} | "
             f"{self.sender or '-'} -> {self.recipient or '-'} | "
             f"{self.status.value}"
+            + (" | внешний" if self.external else "")
         )
 
 
@@ -213,23 +217,16 @@ class TransactionProcessor:
     """Выполняет транзакции из очереди: комиссии, конвертация, повторы."""
 
     MAX_ATTEMPTS = 3            # первая попытка + 2 повторные
-    EXTERNAL_COMMISSION_RATE = 0.01  # 1% за внешний перевод
+    EXTERNAL_COMMISSION_RATE = Decimal("0.01")  # 1% за внешний перевод
 
     # учебная модель: повторяем любую ошибку банка (в реальности — только временные)
-
-    # учебные курсы валют к рублю
-    RATES_TO_RUB = {
-        Currency.RUB: 1.0,
-        Currency.USD: 90.0,
-        Currency.EUR: 100.0,
-        Currency.KZT: 0.20,
-        Currency.CNY: 12.0,
-    }
 
     def __init__(self, bank, now_provider=None):
         self.bank = bank
         self._now_provider = now_provider or datetime.now
         self._errors = []
+        # ключ идемпотентности: какие операции уже применены по факту
+        self._applied = set()
 
     def process(self, queue, now=None):
         """Обрабатывает все готовые транзакции очереди и возвращает их список."""
@@ -259,6 +256,11 @@ class TransactionProcessor:
         return transaction
 
     def _execute(self, transaction):
+        key = transaction.transaction_id
+        if key in self._applied:
+            # операция уже применена — повторять списание нельзя
+            return
+
         if transaction.transaction_type == TransactionType.TRANSFER:
             self._execute_transfer(transaction)
         elif transaction.transaction_type == TransactionType.DEPOSIT:
@@ -270,6 +272,8 @@ class TransactionProcessor:
                 f"Неизвестный тип транзакции: {transaction.transaction_type}"
             )
 
+        self._applied.add(key)
+
     def _execute_transfer(self, transaction):
         if not transaction.sender:
             raise InvalidOperationError("Не указан отправитель перевода")
@@ -277,14 +281,18 @@ class TransactionProcessor:
             raise InvalidOperationError("Не указан получатель перевода")
 
         sender = self.bank.get_account(transaction.sender)
-        recipient = self._find_account(transaction.recipient)  # None = внешний
-
         self._ensure_active(sender)
-        if recipient is not None:
+
+        if transaction.external:
+            recipient = None
+        else:
+            # внутренний перевод: счёт обязан существовать,
+            # иначе опечатка в номере не должна превращаться в «внешний»
+            recipient = self.bank.get_account(transaction.recipient)
             self._ensure_active(recipient)
 
         # запрет переводов при минусе — кроме премиум-счёта
-        if sender.balance() < 0 and not isinstance(sender, PremiumAccount):
+        if sender.balance() < ZERO_MONEY and not isinstance(sender, PremiumAccount):
             raise InvalidOperationError(
                 "Перевод с отрицательного баланса запрещён (кроме премиум-счёта)"
             )
@@ -293,29 +301,33 @@ class TransactionProcessor:
             transaction.amount, transaction.currency, sender.currency
         )
 
-        # комиссия только за внешние переводы
-        commission = 0.0
+        # комиссия за внешний перевод + возможная комиссия самого счёта
+        external_commission = ZERO_MONEY
         if recipient is None:
-            commission = round(debit * self.EXTERNAL_COMMISSION_RATE, 2)
-        transaction.commission = commission
+            external_commission = money(debit * self.EXTERNAL_COMMISSION_RATE)
+        account_commission = sender.withdrawal_commission()
+        # фиксируем полную комиссию до списания
+        transaction.commission = money(external_commission + account_commission)
 
-        total = round(debit + commission, 2)
+        total = money(debit + external_commission)
 
         # у обычного счёта денег должно хватать; премиум может уйти в овердрафт
-        # (у премиум-счёта есть ещё своя фиксированная комиссия за снятие)
         if not isinstance(sender, PremiumAccount) and total > sender.balance():
             raise InsufficientFundsError(
                 f"Недостаточно средств: нужно {total} {sender.currency.value}, "
                 f"доступно {sender.balance()}"
             )
 
-        self.bank.withdraw(transaction.sender, total)
-
-        if recipient is not None:
+        if recipient is None:
+            self.bank.withdraw(transaction.sender, total)
+        else:
             credit = self._convert(
                 transaction.amount, transaction.currency, recipient.currency
             )
-            self.bank.deposit(transaction.recipient, credit)
+            # атомарный перевод: либо списание и зачисление вместе, либо откат
+            self.bank.transfer_between_accounts(
+                transaction.sender, transaction.recipient, debit, credit
+            )
 
     def _execute_deposit(self, transaction):
         if not transaction.recipient:
@@ -323,7 +335,7 @@ class TransactionProcessor:
 
         recipient = self.bank.get_account(transaction.recipient)
         self._ensure_active(recipient)
-        transaction.commission = 0.0
+        transaction.commission = ZERO_MONEY
 
         credit = self._convert(
             transaction.amount, transaction.currency, recipient.currency
@@ -336,7 +348,8 @@ class TransactionProcessor:
 
         sender = self.bank.get_account(transaction.sender)
         self._ensure_active(sender)
-        transaction.commission = 0.0
+        # фиксируем полную комиссию, которую удержит счёт
+        transaction.commission = sender.withdrawal_commission()
 
         debit = self._convert(
             transaction.amount, transaction.currency, sender.currency
@@ -350,12 +363,6 @@ class TransactionProcessor:
         self.bank.withdraw(transaction.sender, debit)
 
     # --- вспомогательные методы ---
-    def _find_account(self, account_number):
-        try:
-            return self.bank.get_account(account_number)
-        except AccountNotFoundError:
-            return None
-
     def _ensure_active(self, account):
         if account.status() == AccountStatus.FROZEN:
             raise AccountFrozenError(f"Счёт {account.account_number} заморожен")
@@ -363,9 +370,7 @@ class TransactionProcessor:
             raise AccountClosedError(f"Счёт {account.account_number} закрыт")
 
     def _convert(self, amount, source, target):
-        if source == target:
-            return round(amount, 2)
-        return round(amount * self.RATES_TO_RUB[source] / self.RATES_TO_RUB[target], 2)
+        return convert(amount, source, target)
 
     def _log_error(self, transaction, attempt, error):
         moment = self._now_provider().strftime("%Y-%m-%d %H:%M:%S")

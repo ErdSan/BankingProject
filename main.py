@@ -347,7 +347,8 @@ def demo_day4():
         Transaction(9_000, Currency.RUB, anna_rub.account_number,
                     anna_usd.account_number),
         # внешний перевод — будет комиссия
-        Transaction(2_000, Currency.RUB, anna_rub.account_number, "EXT-777"),
+        Transaction(2_000, Currency.RUB, anna_rub.account_number, "EXT-777",
+                    external=True),
         # отправитель заморожен — перевод упадёт
         Transaction(100, Currency.RUB, victor_rub.account_number,
                     anna_rub.account_number),
@@ -366,7 +367,8 @@ def demo_day4():
         Transaction(300, Currency.RUB, anna_rub.account_number,
                     boris_premium.account_number, priority=10),
         # отложенный внешний перевод на час
-        Transaction(500, Currency.RUB, anna_rub.account_number, "EXT-888"),
+        Transaction(500, Currency.RUB, anna_rub.account_number, "EXT-888",
+                    external=True),
     ]
     for transaction in transactions:
         print(" ", transaction)
@@ -456,13 +458,14 @@ def demo_day5():
 
     def operation(amount, sender=None, recipient=None,
                   transaction_type=TransactionType.TRANSFER,
-                  created_at=fixed_time):
+                  created_at=fixed_time, external=False):
         """Короткая обёртка, чтобы не повторять created_at в демо."""
         return Transaction(
             amount, Currency.RUB,
             sender=sender, recipient=recipient,
             transaction_type=transaction_type,
             created_at=created_at,
+            external=external,
         )
 
     # --- обычные операции ---
@@ -505,12 +508,17 @@ def demo_day5():
         # крупная сумма + новый внешний счёт + частые операции: высокий риск
         operation(
             150_000, anna_acc.account_number, "EXT-NEW-777",
+            external=True,
         ),
         # серия переводов на новые внешние счета
-        operation(1_000, victor_acc.account_number, "EXT-BURST-1"),
-        operation(1_000, victor_acc.account_number, "EXT-BURST-2"),
-        operation(1_000, victor_acc.account_number, "EXT-BURST-3"),
-        operation(1_000, victor_acc.account_number, "EXT-BURST-4"),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-1",
+                  external=True),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-2",
+                  external=True),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-3",
+                  external=True),
+        operation(1_000, victor_acc.account_number, "EXT-BURST-4",
+                  external=True),
     ]
 
     queue = TransactionQueue()

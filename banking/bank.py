@@ -8,6 +8,7 @@ from .accounts import (
 )
 from .clients import Client
 from .audit import AuditLog
+from .currencies import to_rub
 from .enums import Currency, RiskLevel
 from .exceptions import (
     AccountNotFoundError,
@@ -17,6 +18,7 @@ from .exceptions import (
     InvalidOperationError,
     NightOperationError,
 )
+from .money import money, ZERO_MONEY
 
 
 class Bank:
@@ -127,15 +129,42 @@ class Bank:
 
         raise InvalidOperationError(f"Неизвестный тип счёта: {account_type!r}")
 
-    def close_account(self, account_number):
+    def close_account(self, account_number, withdraw_all=False):
         account = self.get_account(account_number)
 
-        # закрывать счёт с деньгами нельзя — сначала нужно снять остаток
-        if account.balance() != 0:
-            raise InvalidOperationError(
-                f"Нельзя закрыть счёт с остатком "
-                f"{account.balance()} {account.currency.value}"
-            )
+        if withdraw_all:
+            # отдельный сценарий закрытия: выводим все деньги и активы
+            portfolio = {}
+            if isinstance(account, InvestmentAccount):
+                portfolio = {
+                    asset: money(value)
+                    for asset, value in account.portfolio.items()
+                    if value > ZERO_MONEY
+                }
+
+            withdrawn = account.withdraw_all()
+            details = {
+                "счёт": account_number,
+                "выведено": withdrawn,
+                "валюта": account.currency.value,
+            }
+            if portfolio:
+                details["проданные_активы"] = portfolio
+            self.audit_log.info("Средства выведены при закрытии", details)
+        else:
+            # обычное закрытие: счёт должен быть пустым
+            if account.balance() != ZERO_MONEY:
+                raise InvalidOperationError(
+                    f"Нельзя закрыть счёт с остатком "
+                    f"{account.balance()} {account.currency.value}. "
+                    f"Используйте close_account(..., withdraw_all=True)"
+                )
+            if (isinstance(account, InvestmentAccount)
+                    and sum(account.portfolio.values(), ZERO_MONEY) != ZERO_MONEY):
+                raise InvalidOperationError(
+                    "Нельзя закрыть инвестиционный счёт с активами. "
+                    "Используйте close_account(..., withdraw_all=True)"
+                )
 
         account.close()
 
@@ -255,6 +284,57 @@ class Bank:
         )
         return result
 
+    def transfer_between_accounts(self, sender_number, recipient_number,
+                                  debit, credit):
+        """Атомарный внутренний перевод: либо обе операции, либо откат.
+
+        Сначала запоминаем балансы, затем списываем и зачисляем.
+        Если зачисление не удалось, возвращаем счета в исходное состояние.
+        """
+        sender = self.get_account(sender_number)
+        recipient = self.get_account(recipient_number)
+
+        # ночной запрет проверяем один раз до любых изменений
+        try:
+            self._check_operation_time()
+        except NightOperationError:
+            self._mark_owner_suspicious(sender_number, "попытка операции ночью")
+            self.audit_log.warning(
+                "Перевод ночью отклонён",
+                {"отправитель": sender_number, "получатель": recipient_number},
+            )
+            raise
+
+        sender_before = sender.balance()
+        recipient_before = recipient.balance()
+
+        try:
+            # меняем балансы на уровне счетов (без повторной ночной проверки)
+            sender.withdraw(debit)
+            recipient.deposit(credit)
+        except Exception:
+            # откат: ни одна часть перевода не должна остаться применённой
+            sender._restore_balance(sender_before)
+            recipient._restore_balance(recipient_before)
+            self.audit_log.warning(
+                "Перевод отменён, балансы восстановлены",
+                {"отправитель": sender_number, "получатель": recipient_number},
+            )
+            raise
+
+        self.audit_log.info(
+            "Перевод между счетами",
+            {
+                "отправитель": sender_number,
+                "получатель": recipient_number,
+                "списано": debit,
+                "зачислено": credit,
+                "валюта_списания": sender.currency.value,
+                "валюта_зачисления": recipient.currency.value,
+            },
+        )
+        return debit
+
     def _mark_owner_suspicious(self, account_number, reason):
         client_id = self._account_owners.get(account_number)
         client = self._clients.get(client_id)
@@ -300,27 +380,29 @@ class Bank:
 
     def _account_total(self, account):
         """Свободные деньги на счёте + инвестиционный портфель (если есть)."""
-        total = account.balance()
+        total = money(account.balance())
         if isinstance(account, InvestmentAccount):
-            total += sum(account.portfolio.values())
+            total = money(total + sum(account.portfolio.values(), ZERO_MONEY))
         return total
 
     def get_total_balance(self):
-        """Суммарный баланс всех счетов (учебная модель — одна валюта)."""
-        total = 0.0
+        """Суммарный баланс всех счетов, переведённый в рубли."""
+        total = ZERO_MONEY
         for account in self._accounts.values():
-            total += self._account_total(account)
+            total = money(total + to_rub(self._account_total(account), account.currency))
         return total
 
     def get_clients_ranking(self):
-        """Список клиентов, отсортированный по сумме средств (по убыванию)."""
+        """Рейтинг клиентов по сумме средств в рублях (по убыванию)."""
         ranking = []
         for client in self._clients.values():
-            total = 0.0
+            total = ZERO_MONEY
             for number in client.account_numbers():
                 account = self._accounts.get(number)
                 if account is not None:
-                    total += self._account_total(account)
+                    total = money(total + to_rub(
+                        self._account_total(account), account.currency
+                    ))
             ranking.append({
                 "клиент": client.full_name,
                 "id": client.client_id,
