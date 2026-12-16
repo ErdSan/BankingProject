@@ -341,6 +341,20 @@ class Bank:
         if client is not None:
             client.mark_suspicious(reason)
 
+    def _mark_high_risk_suspicious(self, transaction):
+        """Отмечает клиента, чью операцию заблокировал риск-контроль."""
+        for account_number in (transaction.sender, transaction.recipient):
+            if not account_number:
+                continue
+            try:
+                client = self.get_client_by_account(account_number)
+            except (AccountNotFoundError, ClientNotFoundError):
+                continue
+            client.mark_suspicious(
+                f"операция с высоким риском: {transaction.transaction_id}"
+            )
+            return
+
     # --- риск-контроль ---
     def check_risk(self, transaction):
         """Возвращает True, если операцию нужно заблокировать."""
@@ -357,6 +371,7 @@ class Bank:
                 "признаки": analysis["признаки"] if analysis else [],
             }
             if level == RiskLevel.HIGH:
+                self._mark_high_risk_suspicious(transaction)
                 self.audit_log.critical(
                     "Опасная операция заблокирована", details
                 )

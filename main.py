@@ -632,9 +632,264 @@ def demo_day5():
         print(" ", account)
 
 
+def demo_day6():
+    print("\nДЕНЬ 6: Комплексная демонстрация банковской системы\n")
+
+    # фиксируем время, чтобы отчёты не зависели от реальных часов
+    base_time = datetime(2026, 2, 10, 9, 0)
+    night_time = datetime(2026, 2, 10, 2, 30)
+    bank = Bank("Демонстрационный банк", now_provider=lambda: base_time)
+
+    # --- 1. Клиенты ---
+    print("=== 1. Инициализация: клиенты ===")
+    clients = [
+        Client("C601", "Анна Иванова", 30, "anna601"),
+        Client("C602", "Борис Петров", 35, "boris602"),
+        Client("C603", "Виктор Сидоров", 28, "victor603"),
+        Client("C604", "Мария Кузнецова", 26, "maria604"),
+        Client("C605", "Дмитрий Орлов", 40, "dmitry605"),
+        Client("C606", "Елена Соколова", 33, "elena606"),
+    ]
+    for client in clients:
+        bank.add_client(client)
+        print(" ", client)
+
+    anna, boris, victor, maria, dmitry, elena = clients
+
+    # --- 2. Счета ---
+    print("\n=== 2. Инициализация: счета ===")
+
+    def open_named(client_id, account_type, amount, **options):
+        account = bank.open_account(client_id, account_type, **options)
+        bank.deposit(account.account_number, amount)
+        return account
+
+    anna_main = open_named("C601", "bank", 200_000)
+    anna_extra = open_named("C601", "bank", 30_000)
+    anna_savings = open_named("C601", "savings", 100_000)
+
+    boris_main = open_named("C602", "bank", 250_000)
+    boris_premium = open_named("C602", "premium", 40_000, overdraft_limit=50_000)
+    boris_invest = open_named("C602", "investment", 60_000)
+
+    victor_main = open_named("C603", "bank", 80_000)
+    victor_savings = open_named("C603", "savings", 50_000)
+
+    maria_main = open_named("C604", "bank", 120_000)
+    maria_extra = open_named("C604", "bank", 20_000)
+
+    dmitry_premium = open_named("C605", "premium", 150_000, overdraft_limit=50_000)
+    dmitry_main = open_named("C605", "bank", 70_000)
+
+    elena_main = open_named("C606", "bank", 90_000)
+    elena_invest = open_named("C606", "investment", 40_000)
+    elena_frozen = open_named("C606", "bank", 5_000)
+
+    # этот счёт заранее заморожен — на нём будут ошибочные операции
+    bank.freeze_account(elena_frozen.account_number)
+
+    all_accounts = bank.get_all_accounts()
+    print("Всего счетов:", len(all_accounts))
+    for account in all_accounts:
+        print(" ", account)
+
+    # подключаем анализатор риска и обработчик транзакций
+    analyzer = RiskAnalyzer(bank)
+    bank.risk_analyzer = analyzer
+    processor = TransactionProcessor(bank, now_provider=lambda: base_time)
+
+    def make(amount, sender=None, recipient=None,
+             transaction_type=TransactionType.TRANSFER,
+             minutes=0, priority=0, created_at=None, external=False):
+        """Создаёт транзакцию с заданным временем."""
+        moment = created_at or (base_time + timedelta(minutes=minutes))
+        return Transaction(
+            amount, Currency.RUB,
+            sender=sender, recipient=recipient,
+            transaction_type=transaction_type,
+            priority=priority,
+            created_at=moment,
+            external=external,
+        )
+
+    # --- 3. 42 транзакции: обычные, ошибочные, подозрительные ---
+    print("\n=== 3. Создание 41 дневной транзакции ===")
+    transactions = [
+        # 24 обычные операции
+        make(5_000, anna_main.account_number, boris_main.account_number, minutes=0),
+        make(3_000, boris_main.account_number, victor_main.account_number, minutes=5),
+        make(4_000, victor_main.account_number, maria_main.account_number, minutes=10),
+        make(2_000, maria_main.account_number, dmitry_main.account_number, minutes=15),
+        make(6_000, dmitry_main.account_number, elena_main.account_number, minutes=20),
+        make(7_000, elena_main.account_number, anna_main.account_number, minutes=25),
+        make(8_000, anna_extra.account_number, anna_savings.account_number, minutes=30),
+        make(9_000, boris_invest.account_number, boris_premium.account_number, minutes=35),
+        make(1_000, anna_main.account_number, anna_extra.account_number, minutes=40),
+        make(1_500, boris_main.account_number, boris_premium.account_number, minutes=45),
+        make(2_000, victor_savings.account_number, victor_main.account_number, minutes=50),
+        make(2_500, maria_extra.account_number, maria_main.account_number, minutes=55),
+        make(3_000, dmitry_premium.account_number, dmitry_main.account_number, minutes=60),
+        make(3_500, elena_invest.account_number, elena_main.account_number, minutes=65),
+        make(10_000, recipient=anna_main.account_number,
+             transaction_type=TransactionType.DEPOSIT, minutes=70),
+        make(2_000, sender=boris_main.account_number,
+             transaction_type=TransactionType.WITHDRAWAL, minutes=75),
+        make(3_000, recipient=victor_main.account_number,
+             transaction_type=TransactionType.DEPOSIT, minutes=80),
+        make(1_000, sender=maria_main.account_number,
+             transaction_type=TransactionType.WITHDRAWAL, minutes=85),
+        make(4_000, recipient=dmitry_main.account_number,
+             transaction_type=TransactionType.DEPOSIT, minutes=90),
+        make(1_500, sender=elena_main.account_number,
+             transaction_type=TransactionType.WITHDRAWAL, minutes=95),
+        make(5_000, anna_savings.account_number, boris_main.account_number, minutes=100),
+        make(4_000, boris_premium.account_number, anna_main.account_number, minutes=105),
+        make(6_000, victor_main.account_number, elena_main.account_number, minutes=110),
+        make(7_000, maria_main.account_number, dmitry_main.account_number, minutes=115),
+
+        # 6 ошибочных операций
+        make(1_000_000, anna_main.account_number, boris_main.account_number, minutes=120),  # недостаточно средств
+        make(500, elena_frozen.account_number, anna_main.account_number, minutes=125),        # счёт заморожен
+        make(200, recipient=elena_frozen.account_number,
+             transaction_type=TransactionType.DEPOSIT, minutes=130),
+        make(300, sender=elena_frozen.account_number,
+             transaction_type=TransactionType.WITHDRAWAL, minutes=135),
+        make(500_000, victor_main.account_number, maria_main.account_number, minutes=140),   # недостаточно средств
+        make(400_000, sender=dmitry_main.account_number,
+             transaction_type=TransactionType.WITHDRAWAL, minutes=145),
+
+        # 11 подозрительных операций
+        make(120_000, boris_main.account_number, anna_main.account_number, minutes=150),      # крупная сумма
+        make(150_000, anna_main.account_number, "EXT-NEW-601", minutes=155, external=True),   # крупная + новый счёт
+        make(1_000, maria_main.account_number, "EXT-RAPID-1", minutes=160, external=True),
+        make(1_000, maria_main.account_number, "EXT-RAPID-2", minutes=161, external=True),
+        make(1_000, maria_main.account_number, "EXT-RAPID-3", minutes=162, external=True),
+        make(1_000, maria_main.account_number, "EXT-RAPID-4", minutes=163, external=True),
+        make(1_000, maria_main.account_number, "EXT-RAPID-5", minutes=164, external=True),
+        make(1_000, maria_main.account_number, "EXT-RAPID-6", minutes=165, external=True),
+        make(110_000, dmitry_main.account_number, "EXT-NEW-602", minutes=170, external=True), # крупная + новый счёт
+        make(100_000, elena_invest.account_number, anna_main.account_number, minutes=175),    # крупная сумма
+        make(2_000, victor_main.account_number, "EXT-NEW-603", minutes=180, external=True),   # новый счёт
+    ]
+    print("Создано дневных:", len(transactions))
+
+    night_transaction = make(
+        1_000, elena_main.account_number, boris_main.account_number,
+        created_at=night_time,
+    )
+    print("Ночная транзакция:", night_transaction)
+
+    # --- 4. Попадание в очередь ---
+    print("\n=== 4. Попадание в очередь ===")
+    queue = TransactionQueue()
+    for transaction in transactions:
+        queue.add(transaction)
+    night_queue = TransactionQueue()
+    night_queue.add(night_transaction)
+
+    print("Дневных в очереди:", queue.size())
+    print("Ночных в очереди:", night_queue.size())
+    print("Первые 5 в очереди:")
+    for transaction in queue.all()[:5]:
+        print("  ", transaction)
+
+    # --- 5. Исполнение и отклонение ---
+    print("\n=== 5. Исполнение и отклонение ===")
+    history = []
+    history.extend(processor.process(queue))
+    history.extend(processor.process(night_queue))
+
+    completed = [t for t in history if t.status == TransactionStatus.COMPLETED]
+    failed = [t for t in history if t.status == TransactionStatus.FAILED]
+
+    print("Обработано всего:", len(history))
+    print("Исполнено:", len(completed))
+    print("Отклонено:", len(failed))
+
+    print("\nПримеры исполненных:")
+    for transaction in completed[:5]:
+        print("  ", transaction)
+
+    print("\nВсе отклонённые операции:")
+    for transaction in failed:
+        analysis = analyzer.get_analysis(transaction.transaction_id)
+        level = analysis["уровень"] if analysis else "n/a"
+        print(
+            f"  {transaction.transaction_id} | {transaction.amount} "
+            f"{transaction.currency.value} | риск: {level}"
+        )
+        print("     причина:", transaction.failure_reason)
+
+    # --- 6. Пользовательский сценарий: счета клиента ---
+    print("\n=== 6. Сценарий: счета Анны ===")
+    for number in anna.account_numbers():
+        print("  ", bank.get_account(number))
+
+    # --- 7. Пользовательский сценарий: история клиента ---
+    print("\n=== 7. Сценарий: история операций Анны (последние 10) ===")
+    anna_numbers = set(anna.account_numbers())
+    anna_history = [
+        t for t in history
+        if t.sender in anna_numbers or t.recipient in anna_numbers
+    ]
+    for transaction in anna_history[-10:]:
+        analysis = analyzer.get_analysis(transaction.transaction_id)
+        level = analysis["уровень"] if analysis else "n/a"
+        print(
+            f"  {transaction.transaction_id} | {transaction.transaction_type.value} "
+            f"| {transaction.amount} {transaction.currency.value} | "
+            f"{transaction.status.value} | риск: {level}"
+        )
+
+    # --- 8. Пользовательский сценарий: подозрительные операции ---
+    print("\n=== 8. Сценарий: подозрительные операции ===")
+    print("Подозрительных действий у Анны:", len(anna.suspicious_actions()))
+    for action in anna.suspicious_actions():
+        print("  Анна:", action)
+    print("Подозрительных операций в системе:", len(analyzer.get_suspicious_operations()))
+
+    # --- 9. Отчёты ---
+    print("\n=== 9. Отчёт: топ-3 клиентов ===")
+    for place, row in enumerate(bank.get_clients_ranking()[:3], start=1):
+        print(
+            f"  {place}. {row['клиент']} ({row['id']}): "
+            f"{row['баланс']:.2f} {Currency.RUB.value}"
+        )
+
+    print("\n=== 10. Отчёт: статистика транзакций ===")
+    by_status = {}
+    by_type = {}
+    for transaction in history:
+        status = transaction.status.value
+        kind = transaction.transaction_type.value
+        by_status[status] = by_status.get(status, 0) + 1
+        by_type[kind] = by_type.get(kind, 0) + 1
+
+    print("По статусам:", by_status)
+    print("По типам:", by_type)
+
+    blocked = sum(
+        1 for t in failed
+        if t.failure_reason and "Заблокировано" in t.failure_reason
+    )
+    print("Заблокировано риск-контролем:", blocked)
+    print("Ошибок процессора:", len(processor.get_errors()))
+
+    print("\n=== 11. Отчёт: общий баланс ===")
+    print(
+        f"Общий баланс банка: {bank.get_total_balance():.2f} "
+        f"{Currency.RUB.value}"
+    )
+    print("Журнал аудита:", bank.audit_log.statistics())
+
+    path = bank.audit_log.save_to_file("audit_day6.log")
+    print("Журнал Дня 6 сохранён в файл:", path)
+
+
 if __name__ == "__main__":
     demo_day1()
     demo_day2()
     demo_day3()
     demo_day4()
     demo_day5()
+    demo_day6()
