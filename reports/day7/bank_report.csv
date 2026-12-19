@@ -1,0 +1,6 @@
+﻿номер,владелец,тип,статус,валюта,баланс
+E7C6C17D,Анна Репортова,BankAccount,active,RUB,124000.00
+8D230CBA,Анна Репортова,SavingsAccount,active,RUB,44000.00
+648BE138,Борис Графиков,BankAccount,active,RUB,90000.00
+A51A0FBA,Борис Графиков,PremiumAccount,active,RUB,30000.00
+8123E626,Виктор Рисков,BankAccount,active,RUB,66970.00

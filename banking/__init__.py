@@ -33,6 +33,7 @@ from .clients import Client
 from .bank import Bank
 from .transactions import Transaction, TransactionQueue, TransactionProcessor
 from .audit import AuditLog, RiskAnalyzer
+from .report_builder import ReportBuilder
 
 __all__ = [
     "AccountStatus", "Currency", "ClientStatus",
@@ -46,5 +47,5 @@ __all__ = [
     "SavingsAccount", "PremiumAccount", "InvestmentAccount",
     "Client", "Bank",
     "Transaction", "TransactionQueue", "TransactionProcessor",
-    "AuditLog", "RiskAnalyzer",
+    "AuditLog", "RiskAnalyzer", "ReportBuilder",
 ]

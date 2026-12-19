@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from banking import (
     BankAccount,
@@ -15,6 +16,7 @@ from banking import (
     TransactionStatus,
     LogLevel,
     RiskAnalyzer,
+    ReportBuilder,
     AccountFrozenError,
     AccountClosedError,
     AccountNotFoundError,
@@ -886,6 +888,142 @@ def demo_day6():
     print("Журнал Дня 6 сохранён в файл:", path)
 
 
+def demo_day7():
+    print("\nДЕНЬ 7: Система отчётности и визуализации\n")
+
+    # фиксируем время, чтобы отчёты и графики были стабильными
+    base_time = datetime(2026, 3, 1, 10, 0)
+    bank = Bank("Отчётный банк", now_provider=lambda: base_time)
+
+    print("=== 1. Подготовка данных ===")
+    anna = Client("C701", "Анна Репортова", 29, "anna701")
+    boris = Client("C702", "Борис Графиков", 36, "boris702")
+    viktor = Client("C703", "Виктор Рисков", 31, "viktor703")
+    for client in (anna, boris, viktor):
+        bank.add_client(client)
+        print(" ", client)
+
+    anna_bank = bank.open_account("C701", "bank", currency=Currency.RUB)
+    anna_savings = bank.open_account("C701", "savings", currency=Currency.RUB,
+                                     min_balance=1000, monthly_rate=0.02)
+    boris_bank = bank.open_account("C702", "bank", currency=Currency.RUB)
+    boris_premium = bank.open_account("C702", "premium", currency=Currency.RUB,
+                                      overdraft_limit=5000, commission=50,
+                                      withdrawal_limit=50000)
+    viktor_bank = bank.open_account("C703", "bank", currency=Currency.RUB)
+
+    bank.deposit(anna_bank.account_number, 120_000)
+    bank.deposit(anna_savings.account_number, 40_000)
+    bank.deposit(boris_bank.account_number, 90_000)
+    bank.deposit(boris_premium.account_number, 30_000)
+    bank.deposit(viktor_bank.account_number, 70_000)
+
+    # подключаем риск-анализатор и обработчик
+    analyzer = RiskAnalyzer(bank)
+    bank.risk_analyzer = analyzer
+    processor = TransactionProcessor(bank, now_provider=lambda: base_time)
+
+    def make(amount, sender=None, recipient=None,
+             transaction_type=TransactionType.TRANSFER,
+             minutes=0, external=False):
+        return Transaction(
+            amount, Currency.RUB,
+            sender=sender, recipient=recipient,
+            transaction_type=transaction_type,
+            created_at=base_time + timedelta(minutes=minutes),
+            external=external,
+        )
+
+    # Набор операций: обычные + подозрительные/ошибочные
+    transactions = [
+        make(5_000, anna_bank.account_number, boris_bank.account_number, minutes=0),
+        make(3_000, boris_bank.account_number, anna_bank.account_number, minutes=10),
+        make(10_000, recipient=anna_bank.account_number,
+             transaction_type=TransactionType.DEPOSIT, minutes=20),
+        make(2_000, sender=boris_bank.account_number,
+             transaction_type=TransactionType.WITHDRAWAL, minutes=30),
+        make(4_000, anna_bank.account_number, anna_savings.account_number, minutes=40),
+        make(120_000, viktor_bank.account_number, anna_bank.account_number, minutes=50),  # крупная
+        make(150_000, anna_bank.account_number, "EXT-701", minutes=60, external=True),    # крупная + внешний
+        make(1_000, viktor_bank.account_number, "EXT-702", minutes=70, external=True),
+        make(1_000, viktor_bank.account_number, "EXT-703", minutes=71, external=True),
+        make(1_000, viktor_bank.account_number, "EXT-704", minutes=72, external=True),
+        make(1_000, viktor_bank.account_number, "EXT-705", minutes=73, external=True),    # частые + новые
+        make(500_000, boris_bank.account_number, anna_bank.account_number, minutes=80),   # ошибка: мало средств
+    ]
+
+    queue = TransactionQueue()
+    for tx in transactions:
+        queue.add(tx)
+
+    history = processor.process(queue)
+    print("Операций обработано:", len(history))
+    print("Успешно:", len([t for t in history if t.status == TransactionStatus.COMPLETED]))
+    print("Отклонено:", len([t for t in history if t.status == TransactionStatus.FAILED]))
+
+    # --- генерация отчётов ---
+    print("\n=== 2. Генерация отчётов ===")
+    builder = ReportBuilder(
+        bank,
+        audit_log=bank.audit_log,
+        risk_analyzer=analyzer,
+        transactions=history,
+    )
+
+    client_report = builder.generate_client_report("C701")
+    bank_report = builder.generate_bank_report()
+    risk_report = builder.generate_risk_report()
+
+    # Текстовые отчёты (формирование)
+    client_text = builder.format_text_report(client_report)
+    bank_text = builder.format_text_report(bank_report)
+    risk_text = builder.format_text_report(risk_report)
+
+    print("\n--- Текстовый отчёт по клиенту (фрагмент) ---")
+    print("\n".join(client_text.splitlines()[:18]))
+    print("...")
+
+    print("\n--- Текстовый отчёт по банку (фрагмент) ---")
+    print("\n".join(bank_text.splitlines()[:14]))
+    print("...")
+
+    print("\n--- Текстовый отчёт по рискам (фрагмент) ---")
+    print("\n".join(risk_text.splitlines()[:16]))
+    print("...")
+
+    # --- экспорт ---
+    print("\n=== 3. Экспорт JSON / CSV / текст ===")
+    out_dir = Path("reports/day7")
+    files = []
+    files.append(builder.export_to_json(client_report, out_dir / "client_report.json"))
+    files.append(builder.export_to_csv(client_report, out_dir / "client_report.csv"))
+    files.append(builder.export_text(client_report, out_dir / "client_report.txt"))
+
+    files.append(builder.export_to_json(bank_report, out_dir / "bank_report.json"))
+    files.append(builder.export_to_csv(bank_report, out_dir / "bank_report.csv"))
+    files.append(builder.export_text(bank_report, out_dir / "bank_report.txt"))
+
+    files.append(builder.export_to_json(risk_report, out_dir / "risk_report.json"))
+    files.append(builder.export_to_csv(risk_report, out_dir / "risk_report.csv"))
+    files.append(builder.export_text(risk_report, out_dir / "risk_report.txt"))
+
+    for path in files:
+        print("  сохранён файл:", path)
+
+    # --- графики ---
+    print("\n=== 4. Сохранение графиков ===")
+    chart_paths = []
+    chart_paths.extend(builder.save_charts(client_report, out_dir / "charts"))
+    chart_paths.extend(builder.save_charts(bank_report, out_dir / "charts"))
+    chart_paths.extend(builder.save_charts(risk_report, out_dir / "charts"))
+
+    for path in chart_paths:
+        print("  сохранён график:", path)
+
+    print("\nИтого графиков:", len(chart_paths))
+    print("Итого файлов отчётов:", len(files))
+
+
 if __name__ == "__main__":
     demo_day1()
     demo_day2()
@@ -893,3 +1031,5 @@ if __name__ == "__main__":
     demo_day4()
     demo_day5()
     demo_day6()
+    demo_day7()
+
